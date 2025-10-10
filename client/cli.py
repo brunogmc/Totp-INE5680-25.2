@@ -11,11 +11,44 @@ import qrcode
 from io import BytesIO
 
 SERVER = os.environ.get("CLOUD_SERVER", "http://127.0.0.1:8000")
+CONFIG_FILE = ".cloud2fa_session.json"
 
 # Simple session cache in memory only for this process
 SESSION_TOKEN = None
 CHALLENGE_ID = None
 OTP_AUTH_URLS = {}
+
+def load_session():
+    """Carrega session_token e challenge_id do arquivo de configuração"""
+    global SESSION_TOKEN, CHALLENGE_ID
+    try:
+        if os.path.exists(CONFIG_FILE):
+            with open(CONFIG_FILE, 'r') as f:
+                config = json.load(f)
+                SESSION_TOKEN = config.get('session_token')
+                CHALLENGE_ID = config.get('challenge_id')
+    except Exception:
+        pass  # Se der erro, continua com None
+
+def save_session():
+    """Salva session_token e challenge_id no arquivo de configuração"""
+    try:
+        config = {
+            'session_token': SESSION_TOKEN,
+            'challenge_id': CHALLENGE_ID
+        }
+        with open(CONFIG_FILE, 'w') as f:
+            json.dump(config, f)
+    except Exception:
+        pass  # Se der erro, continua sem salvar
+
+def clear_session():
+    """Limpa o arquivo de configuração"""
+    try:
+        if os.path.exists(CONFIG_FILE):
+            os.remove(CONFIG_FILE)
+    except Exception:
+        pass
 
 def derive_key_scrypt(password: str, salt: bytes, length: int = 32) -> bytes:
     kdf = Scrypt(salt=salt, length=length, n=2**14, r=8, p=1)
@@ -90,29 +123,39 @@ def cmd_login_pw(args):
         print("Falha no login de senha:", r.text)
         sys.exit(1)
     CHALLENGE_ID = r.json()["challenge_id"]
+    save_session()  # Salva o challenge_id
     print("Challenge ID:", CHALLENGE_ID)
 
 def cmd_login_totp(args):
     global SESSION_TOKEN, CHALLENGE_ID
-    if not CHALLENGE_ID:
-        print("Execute 'login-pw' primeiro.")
+    challenge_id = args.challenge_id if hasattr(args, 'challenge_id') and args.challenge_id else CHALLENGE_ID
+    if not challenge_id:
+        print("Execute 'login-pw' primeiro ou forneça --challenge-id.")
         sys.exit(1)
-    data = {"challenge_id": CHALLENGE_ID, "code": args.code}
+    data = {"challenge_id": challenge_id, "code": args.code}
     r = requests.post(f"{SERVER}/login/totp", json=data, timeout=10)
     if r.status_code != 200:
         print("Falha no TOTP:", r.text)
         sys.exit(1)
     SESSION_TOKEN = r.json()["session_token"]
+    save_session()  # Salva o session_token
     print("Autenticado! Session token:", SESSION_TOKEN)
 
-def ensure_session():
+def ensure_session(session_token=None):
     global SESSION_TOKEN
+    # Se não tem token na memória, tenta carregar do arquivo
     if not SESSION_TOKEN:
+        load_session()
+    
+    token = session_token if session_token else SESSION_TOKEN
+    if not token:
         print("Faça login primeiro: login-pw + login-totp")
+        print("Ou forneça --session-token se preferir usar token manual")
         sys.exit(1)
+    return token
 
 def cmd_upload(args):
-    ensure_session()
+    session_token = ensure_session(args.session_token if hasattr(args, 'session_token') else None)
     password = args.password if args.password else getpass("Password (para derivar chave): ")
     # read file
     with open(args.infile, "rb") as f:
@@ -126,15 +169,15 @@ def cmd_upload(args):
         "f": ("blob.bin", blob, "application/octet-stream")
     }
     form = {
-        "session_token": SESSION_TOKEN,
+        "session_token": session_token,
         "remote_name": args.remote_name
     }
     r = requests.post(f"{SERVER}/files/upload", data=form, files=files, timeout=30)
     print("Upload:", r.status_code, r.text)
 
 def cmd_download(args):
-    ensure_session()
-    r = requests.get(f"{SERVER}/files/download", params={"session_token": SESSION_TOKEN, "remote_name": args.remote_name}, timeout=30)
+    session_token = ensure_session(args.session_token if hasattr(args, 'session_token') else None)
+    r = requests.get(f"{SERVER}/files/download", params={"session_token": session_token, "remote_name": args.remote_name}, timeout=30)
     if r.status_code != 200:
         print("Erro no download:", r.text)
         sys.exit(1)
@@ -148,9 +191,9 @@ def cmd_download(args):
         print("Baixado (cifrado) - use 'show' para decifrar e imprimir.")
 
 def cmd_show(args):
-    ensure_session()
+    session_token = ensure_session(args.session_token if hasattr(args, 'session_token') else None)
     # download
-    r = requests.get(f"{SERVER}/files/download", params={"session_token": SESSION_TOKEN, "remote_name": args.remote_name}, timeout=30)
+    r = requests.get(f"{SERVER}/files/download", params={"session_token": session_token, "remote_name": args.remote_name}, timeout=30)
     if r.status_code != 200:
         print("Erro no download:", r.text)
         sys.exit(1)
@@ -173,7 +216,15 @@ def cmd_show(args):
         except UnicodeDecodeError:
             print("(binário) tamanho:", len(plaintext), "bytes")
 
+def cmd_logout(args):
+    """Limpa a sessão salva"""
+    clear_session()
+    print("Sessão limpa. Faça login novamente para continuar.")
+
 def main():
+    # Carrega sessão salva no início
+    load_session()
+    
     parser = argparse.ArgumentParser(prog="cloud2fa-client", description="Cliente para servidor simulado com 2FA e cifragem AES-GCM")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -195,6 +246,7 @@ def main():
 
     p = sub.add_parser("login-totp")
     p.add_argument("--code", required=True)
+    p.add_argument("--challenge-id")
     p.set_defaults(func=cmd_login_totp)
 
     p = sub.add_parser("upload")
@@ -202,6 +254,7 @@ def main():
     p.add_argument("--password")
     p.add_argument("--infile", required=True)
     p.add_argument("--remote-name", required=True)
+    p.add_argument("--session-token")
     p.set_defaults(func=cmd_upload)
 
     p = sub.add_parser("download")
@@ -209,6 +262,7 @@ def main():
     p.add_argument("--password")
     p.add_argument("--remote-name", required=True)
     p.add_argument("--outfile")
+    p.add_argument("--session-token")
     p.set_defaults(func=cmd_download)
 
     p = sub.add_parser("show")
@@ -216,7 +270,11 @@ def main():
     p.add_argument("--password")
     p.add_argument("--remote-name", required=True)
     p.add_argument("--outfile")
+    p.add_argument("--session-token")
     p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser("logout")
+    p.set_defaults(func=cmd_logout)
 
     args = parser.parse_args()
     args.func(args)

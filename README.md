@@ -1,7 +1,7 @@
 
 # Cloud 2FA AES-GCM Starter (Python)
 
-Implementação de referência **mínima** para a tarefa prática:
+Implementação para a tarefa prática:
 - Servidor simulado de nuvem (FastAPI + SQLite)
 - Cadastro com senha (hash forte) e **TOTP** (Google Authenticator compatível)
 - Autenticação em 2 fatores: senha + TOTP
@@ -46,26 +46,60 @@ O servidor expõe por padrão em `http://127.0.0.1:8000` e cria o banco `server/
 Em outro terminal, ainda no venv:
 
 ```bash
-# Registrar usuário (cria TOTP secret e retorna URL otpauth:// para cadastrar no app)
-python client/cli.py register --username alice --password 123456
+# 1. Registrar usuário (cria TOTP secret e retorna URL otpauth:// para cadastrar no app)
+python client/cli.py register --username joao --password 123456
 
-# Mostrar o QR em ASCII (opcional) e salvar PNG em 'alice_totp.png'
-python client/cli.py show-qr --username alice --outfile alice_totp.png
+# 2. Mostrar o QR em ASCII (opcional) e salvar PNG em 'joao_totp.png'
+python client/cli.py show-qr --username joao --outfile joao_totp.png
 
-# Login passo 1 (senha) — retorna um challenge_id
-python client/cli.py login-pw --username alice --password 123456
+# 3. Login passo 1 (senha) — retorna um challenge_id e salva automaticamente
+python client/cli.py login-pw --username joao --password 123456
 
-# Login passo 2 (TOTP) — informe o código do Google Authenticator
-python client/cli.py login-totp --username alice --code 123456
+# 4. Login passo 2 (TOTP) — use o challenge_id retornado no passo anterior
+python client/cli.py login-totp --code 123456 
+# 5. Criar arquivo de exemplo
+echo "Este é um arquivo de teste para upload cifrado!" > exemplo.txt
 
-# Enviar arquivo cifrado (deriva chave via scrypt e cifra em AES-GCM localmente)
-python client/cli.py upload --username alice --password 123456 --infile exemplo.txt --remote-name meus_dados.bin
+# 6. Enviar arquivo cifrado (usa sessão salva automaticamente)
+python client/cli.py upload --username joao --password 123456 --infile exemplo.txt --remote-name meus_dados.bin
 
-# Baixar e decifrar localmente e mostrar conteúdo
-python client/cli.py download --username alice --password 123456 --remote-name meus_dados.bin --outfile baixado.txt
+# 7. Baixar arquivo cifrado (usa sessão salva automaticamente)
+python client/cli.py download --username joao --password 123456 --remote-name meus_dados.bin --outfile baixado.txt
 
-# Apenas imprimir decifrado na tela (sem salvar)
-python client/cli.py show --username alice --password 123456 --remote-name meus_dados.bin
+# 8. Visualizar conteúdo decifrado na tela (usa sessão salva automaticamente)
+python client/cli.py show --username joao --password 123456 --remote-name meus_dados.bin
+
+# 9. Logout (opcional - limpa a sessão salva)
+python client/cli.py logout
+```
+
+### 4) Gerenciamento de sessão
+
+**Sessão automática (recomendado)**
+- Após fazer login, o `session_token` é salvo automaticamente em `.cloud2fa_session.json`
+- Comandos subsequentes usam automaticamente o token salvo
+- Funciona mesmo fechando e abrindo o terminal
+- Use `python client/cli.py logout` para limpar a sessão
+
+**Vantagens:**
+- ✅ **Mais conveniente**: Não precisa passar `--session-token` a cada comando
+- ✅ **Persistente**: Sessão mantida entre execuções do terminal
+- ✅ **Seguro**: Token salvo localmente, não versionado no Git
+- ✅ **Flexível**: Ainda pode usar `--session-token` manual se preferir
+
+**Comandos disponíveis:**
+```bash
+# Login (salva automaticamente)
+python client/cli.py login-pw --username joao --password 123456
+python client/cli.py login-totp --code 123456 --challenge-id [CHALLENGE_ID]
+
+# Upload/Download/Show (usa sessão salva automaticamente)
+python client/cli.py upload --username joao --password 123456 --infile exemplo.txt --remote-name meus_dados.bin
+python client/cli.py download --username joao --password 123456 --remote-name meus_dados.bin --outfile baixado.txt
+python client/cli.py show --username joao --password 123456 --remote-name meus_dados.bin
+
+# Logout (limpa sessão)
+python client/cli.py logout
 ```
 
 > Observações
@@ -81,7 +115,5 @@ Abra `http://127.0.0.1:8000/docs` após subir o servidor.
 - Hash de senha no servidor com **argon2** (poderia ser PBKDF2/Bcrypt).
 - TOTP com **pyotp** e **otpauth://**. O servidor expõe a URL e também um QR gerado pelo cliente (para não guardar imagem no servidor).
 - Derivação da **chave de cifragem** no cliente via **scrypt** com `N=2**14, r=8, p=1` (parâmetros podem ser ajustados).
-- **Salt** do KDF é armazenado **no arquivo cifrado** (permitido pelo enunciado).
+- **Salt** do KDF é armazenado **no arquivo cifrado** .
 - Sem chaves fixas no código. Nenhuma chave/IV em variável global para decifragem.
-
-Boa apresentação! :)
